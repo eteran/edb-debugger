@@ -41,6 +41,7 @@
 #include <climits>
 #include <cmath>
 #include <cstdio>
+#include <iterator>
 
 namespace {
 
@@ -116,16 +117,21 @@ QPointF event_position(const QMouseEvent *event) {
 #endif
 }
 
-/**
- * @brief Calculates the size of the instruction at the given buffer.
- *
- * @param buffer Pointer to the buffer containing the instruction bytes.
- * @param size Size of the buffer.
- * @return The size of the instruction in bytes.
- */
-int instruction_size(const uint8_t *buffer, std::size_t size) {
-	edb::Instruction inst(buffer, buffer + size, 0);
-	return static_cast<int>(inst.byteSize());
+std::optional<edb::address_t> function_gap_end(
+	edb::address_t address,
+	const IAnalyzer::FunctionMap &functions) {
+
+	auto next = functions.upperBound(address);
+	if (next == functions.begin() || next == functions.end()) {
+		return {};
+	}
+
+	const Function &previous = *std::prev(next);
+	if (address <= previous.endAddress()) {
+		return {};
+	}
+
+	return next->entryAddress();
 }
 
 /**
@@ -409,7 +415,18 @@ int QDisassemblyView::followingInstruction(int current_address) const {
 	}
 
 	const edb::Instruction inst(buf, buf + buf_size, current_address);
-	return static_cast<int>(current_address + inst.byteSize());
+	int next_offset = static_cast<int>(current_address + inst.byteSize());
+
+	if (IAnalyzer *const analyzer = edb::v1::analyzer()) {
+		const edb::address_t address = addressOffset_ + current_address;
+		const auto functions         = analyzer->functions(region_);
+		const auto gap_end           = function_gap_end(address, functions);
+		if (inst.valid() && gap_end && address + inst.byteSize() > *gap_end) {
+			next_offset = static_cast<int>(current_address + 1);
+		}
+	}
+
+	return next_offset;
 }
 
 /**
@@ -778,6 +795,9 @@ int QDisassemblyView::updateDisassembly(int lines_to_render) {
 	instructions_.clear();
 	showAddresses_.clear();
 
+	IAnalyzer *const analyzer = edb::v1::analyzer();
+	const auto functions      = analyzer ? analyzer->functions(region_) : IAnalyzer::FunctionMap();
+
 	auto bufsize                       = static_cast<int>(instructionBuffer_.size());
 	uint8_t *inst_buf                  = instructionBuffer_.data();
 	const edb::address_t start_address = addressOffset_ + verticalScrollBar()->value();
@@ -797,11 +817,19 @@ int QDisassemblyView::updateDisassembly(int lines_to_render) {
 
 	while (line < lines_to_render && offset < max_offset) {
 		edb::address_t address = start_address + offset;
-		instructions_.emplace_back(
+		edb::Instruction inst(
 			&inst_buf[offset],  // instruction bytes
 			&inst_buf[bufsize], // end of buffer
 			address             // address of instruction
 		);
+
+		const auto gap_end = function_gap_end(address, functions);
+		if (inst.valid() && gap_end && address + inst.byteSize() > *gap_end) {
+			instructions_.push_back(edb::Instruction::dataByte(&inst_buf[offset], address));
+		} else {
+			instructions_.push_back(std::move(inst));
+		}
+
 		showAddresses_.push_back(address);
 
 		if (instructions_[line].valid()) {
@@ -2096,7 +2124,16 @@ Result<int, QString> QDisassemblyView::getInstructionSize(edb::address_t address
 		bool ok = edb::v1::get_instruction_bytes(address, buf, size);
 
 		if (ok) {
-			return instruction_size(buf, *size);
+			const edb::Instruction inst(buf, buf + *size, address);
+			if (IAnalyzer *const analyzer = edb::v1::analyzer()) {
+				const auto functions = analyzer->functions(region_);
+				const auto gap_end   = function_gap_end(address, functions);
+				if (inst.valid() && gap_end && address + inst.byteSize() > *gap_end) {
+					return 1;
+				}
+			}
+
+			return static_cast<int>(inst.byteSize());
 		}
 	}
 

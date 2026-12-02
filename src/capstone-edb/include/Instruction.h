@@ -11,6 +11,7 @@
 #include "Formatter.h"
 #include "Operand.h"
 #include <capstone/capstone.h>
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -49,6 +50,9 @@ public:
 	Instruction(Instruction &&) noexcept;
 	Instruction &operator=(Instruction &&) noexcept;
 	~Instruction();
+
+public:
+	[[nodiscard]] static Instruction dataByte(const void *byte, uint64_t rva) noexcept;
 
 public:
 	[[nodiscard]] bool valid() const {
@@ -90,6 +94,9 @@ public:
 
 public:
 	void swap(Instruction &other) noexcept;
+
+private:
+	Instruction(const void *byte, uint64_t rva, std::nullptr_t) noexcept;
 
 public:
 	enum ConditionCode : uint8_t {
