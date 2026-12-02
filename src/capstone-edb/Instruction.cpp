@@ -287,6 +287,15 @@ Instruction::Instruction(const void *first, const void *last, uint64_t rva) noex
 	}
 }
 
+Instruction::Instruction(const void *byte, uint64_t rva, std::nullptr_t) noexcept
+	: byte0_(*static_cast<const uint8_t *>(byte)),
+	  rva_(rva) {
+}
+
+Instruction Instruction::dataByte(const void *byte, uint64_t rva) noexcept {
+	return Instruction(byte, rva, nullptr);
+}
+
 Operand Instruction::operator[](size_t n) const {
 	if (!valid()) {
 		return Operand();
