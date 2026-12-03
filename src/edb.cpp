@@ -16,6 +16,7 @@
 #include "DialogOptions.h"
 #include "Expression.h"
 #include "ExpressionDialog.h"
+#include "IAnalyzer.h"
 #include "IBreakpoint.h"
 #include "IDebugger.h"
 #include "IPlugin.h"
@@ -36,9 +37,7 @@
 #include <QAtomicPointer>
 #include <QByteArray>
 #include <QCompleter>
-#include <QCoreApplication>
 #include <QCryptographicHash>
-#include <QDebug>
 #include <QDomDocument>
 #include <QFile>
 #include <QFileInfo>
@@ -68,30 +67,85 @@ CapstoneEDB::Formatter g_Formatter;
 
 QHash<QString, edb::Prototype> g_FunctionDB;
 
+/**
+ * @brief Get the debugger UI instance casted to Debugger.
+ *
+ * @return Pointer to the Debugger instance, or nullptr if the cast fails.
+ */
 Debugger *ui() {
 	return qobject_cast<Debugger *>(edb::v1::debugger_ui);
 }
 
+/**
+ * @brief Find the base function symbol for a given address.
+ *
+ * @param address The address to find the function symbol for.
+ * @param value Pointer to a QString to store the function name.
+ * @param offset Pointer to an int to store the offset from the function base.
+ * @return true if a function symbol was found, false otherwise.
+ */
 bool function_symbol_base(edb::address_t address, QString *value, int *offset) {
 
 	Q_ASSERT(value);
 	Q_ASSERT(offset);
 
+	QString analyzer_value;
+	QString symbol_value;
+	int analyzer_offset = 0;
+	int symbol_offset   = 0;
+
+	if (const Result<edb::address_t, QString> result = edb::v1::analyzer()->findContainingFunction(address)) {
+		analyzer_value  = tr("func_%1").arg(result.value().toHexString());
+		analyzer_offset = static_cast<int>(address - result.value());
+	}
+
 	if (const std::optional<Symbol> s = edb::v1::symbol_manager().findNearSymbol(address)) {
-		*value  = s->name;
-		*offset = static_cast<int>(address - s->address);
+		symbol_value  = s->name;
+		symbol_offset = static_cast<int>(address - s->address);
+	}
+
+	if (analyzer_value.isEmpty() && symbol_value.isEmpty()) {
+		*offset = 0;
+		return false;
+	}
+
+	// If only the analyzer found a function, use it.
+	if (!analyzer_value.isEmpty() && symbol_value.isEmpty()) {
+		*value  = analyzer_value;
+		*offset = analyzer_offset;
 		return true;
 	}
 
-	*offset = 0;
-	return false;
+	// If only the symbol manager found a function, use it.
+	if (analyzer_value.isEmpty() && !symbol_value.isEmpty()) {
+		*value  = symbol_value;
+		*offset = symbol_offset;
+		return true;
+	}
+
+	// If both the analyzer and the symbol manager found a function, choose the one with the smaller offset,
+	// favoring the symbol manager if offsets are equal.
+	if (symbol_offset <= analyzer_offset) {
+		*value  = symbol_value;
+		*offset = symbol_offset;
+		return true;
+	} else {
+		*value  = analyzer_value;
+		*offset = analyzer_offset;
+		return true;
+	}
 }
+
 }
 
 namespace internal {
 
 /**
- * @brief
+ * @brief Register a general plugin with the given filename and plugin instance.
+ *
+ * @param filename The filename of the plugin.
+ * @param plugin Pointer to the plugin instance.
+ * @return true if the plugin was successfully registered, false if it was already registered.
  */
 bool register_plugin(const QString &filename, QObject *plugin) {
 	if (!g_GeneralPlugins.contains(filename)) {
@@ -103,7 +157,7 @@ bool register_plugin(const QString &filename, QObject *plugin) {
 }
 
 /**
- * @brief
+ * @brief Load the function database from the XML file.
  */
 void load_function_db() {
 	QFile file(QStringLiteral(":/debugger/xml/functions.xml"));
@@ -139,16 +193,28 @@ void load_function_db() {
 
 namespace v1 {
 
+/**
+ * @brief Check if the debuggee is 32-bit.
+ *
+ * @return true if the debuggee is 32-bit, false otherwise.
+ */
 bool debuggeeIs32Bit() {
 	return pointer_size() == sizeof(std::uint32_t);
 }
 
+/**
+ * @brief Check if the debuggee is 64-bit.
+
+ * @return true if the debuggee is 64-bit, false otherwise.
+ */
 bool debuggeeIs64Bit() {
 	return pointer_size() == sizeof(std::uint64_t);
 }
 
 /**
- * @brief
+ * @brief Set the selected address in the CPU view.
+ *
+ * @param address The address to set as the selected address in the CPU view.
  */
 void set_cpu_selected_address(address_t address) {
 	ui()->cpuView_->setSelectedAddress(address);
@@ -156,28 +222,34 @@ void set_cpu_selected_address(address_t address) {
 }
 
 /**
- * @brief
+ * @brief Get the currently selected address in the CPU view.
+ *
+ * @return The currently selected address in the CPU view.
  */
 address_t cpu_selected_address() {
 	return ui()->cpuView_->selectedAddress();
 }
 
 /**
- * @brief
+ * @brief Get the current CPU view region.
+ *
+ * @return The current CPU view region.
  */
 std::shared_ptr<IRegion> current_cpu_view_region() {
 	return ui()->cpuView_->region();
 }
 
 /**
- * @brief
+ * @brief Repaint the CPU view.
  */
 void repaint_cpu_view() {
 	ui()->cpuView_->update();
 }
 
 /**
- * @brief
+ * @brief Get the symbol manager instance.
+ *
+ * @return The symbol manager instance.
  */
 ISymbolManager &symbol_manager() {
 	static SymbolManager symbolManager;
@@ -185,7 +257,9 @@ ISymbolManager &symbol_manager() {
 }
 
 /**
- * @brief
+ * @brief Get the memory regions instance.
+ *
+ * @return The memory regions instance.
  */
 MemoryRegions &memory_regions() {
 	static MemoryRegions memoryRegions;
@@ -193,7 +267,9 @@ MemoryRegions &memory_regions() {
 }
 
 /**
- * @brief
+ * @brief Get the architecture processor instance.
+ *
+ * @return The architecture processor instance.
  */
 ArchProcessor &arch_processor() {
 	static ArchProcessor archProcessor;
@@ -201,7 +277,10 @@ ArchProcessor &arch_processor() {
 }
 
 /**
- * @brief
+ * @brief Set the current analyzer instance.
+
+ * @param p The analyzer instance to set.
+ * @return The previous analyzer instance.
  */
 IAnalyzer *set_analyzer(IAnalyzer *p) {
 	Q_ASSERT(p);
@@ -211,7 +290,7 @@ IAnalyzer *set_analyzer(IAnalyzer *p) {
 /**
  * @brief Returns the current active analyzer instance.
  *
- * @return A pointer to the current active analyzer instance, or nullptr if no analyzer is set.
+ * @return The current active analyzer instance, or nullptr if no analyzer is set.
  */
 IAnalyzer *analyzer() {
 	return g_Analyzer.loadRelaxed();
@@ -237,7 +316,9 @@ void add_debug_event_handler(IDebugEventHandler *p) {
 }
 
 /**
- * @brief
+ * @brief Removes a debug event handler from the list of registered handlers.
+ *
+ * @param p The debug event handler to remove.
  */
 void remove_debug_event_handler(IDebugEventHandler *p) {
 	g_DebugEventHandlers.remove(p);
@@ -744,7 +825,12 @@ bool get_utf16_string_at_address(address_t address, QString &s, int min_length, 
 }
 
 /**
- * @brief
+ * @brief Finds the function symbol corresponding to a given address, with an optional offset.
+ *
+ * @param address The address to find the function symbol for.
+ * @param default_value The default value to return if no symbol is found.
+ * @param offset A pointer to an integer where the offset from the symbol will be stored, if found.
+ * @return The function symbol corresponding to the given address, with the offset appended if applicable.
  */
 QString find_function_symbol(address_t address, const QString &default_value, int *offset) {
 
@@ -768,21 +854,33 @@ QString find_function_symbol(address_t address, const QString &default_value, in
 }
 
 /**
- * @brief
+ * @brief Finds the function symbol corresponding to a given address, without an offset.
+ *
+ * @param address The address to find the function symbol for.
+ * @param default_value The default value to return if no symbol is found.
+ * @return The function symbol corresponding to the given address.
  */
 QString find_function_symbol(address_t address, const QString &default_value) {
 	return find_function_symbol(address, default_value, nullptr);
 }
 
 /**
- * @brief
+ * @brief Finds the function symbol corresponding to a given address, using an empty default value and no offset.
+ *
+ * @param address The address to find the function symbol for.
+ * @return The function symbol corresponding to the given address.
  */
 QString find_function_symbol(address_t address) {
 	return find_function_symbol(address, QString(), nullptr);
 }
 
 /**
- * @brief
+ * @brief Retrieves the value of a variable by its name for the expression evaluation.
+ *
+ * @param s The name of the variable to retrieve.
+ * @param ok A pointer to a boolean that will be set to true if the variable was successfully retrieved, false otherwise.
+ * @param err A pointer to an ExpressionError object that will be set if an error occurs.
+ * @return The value of the variable as an address_t.
  */
 address_t get_variable(const QString &s, bool *ok, ExpressionError *err) {
 
@@ -832,7 +930,12 @@ address_t get_variable(const QString &s, bool *ok, ExpressionError *err) {
 }
 
 /**
- * @brief
+ * @brief Retrieves the value at a given memory address for the expression evaluation.
+ *
+ * @param address The memory address to read the value from.
+ * @param ok A pointer to a boolean that will be set to true if the value was successfully read, false otherwise.
+ * @param err A pointer to an ExpressionError object that will be set if an error occurs.
+ * @return The value at the given memory address as an address_t.
  */
 address_t get_value(address_t address, bool *ok, ExpressionError *err) {
 
@@ -1179,14 +1282,21 @@ bool modify_bytes(address_t address, size_t size, QByteArray &bytes, uint8_t fil
 }
 
 /**
- * @brief
+ * @brief Computes the MD5 hash of a byte array.
+ *
+ * @param bytes The byte array to compute the MD5 hash for.
+ * @return The MD5 hash of the byte array.
  */
 QByteArray get_md5(const QVector<uint8_t> &bytes) {
 	return get_md5(bytes.data(), bytes.size());
 }
 
 /**
- * @brief
+ * @brief Computes the MD5 hash of a memory block.
+ *
+ * @param p Pointer to the memory block.
+ * @param n Size of the memory block.
+ * @return The MD5 hash of the byte array.
  */
 QByteArray get_md5(const void *p, size_t n) {
 	auto b = QByteArray::fromRawData(reinterpret_cast<const char *>(p), static_cast<int>(n));
@@ -1197,13 +1307,12 @@ QByteArray get_md5(const void *p, size_t n) {
  * @brief Returns a byte array representing the MD5 of a file.
  *
  * @param s The path to the file.
- * @return A QByteArray containing the MD5 hash of the file.
+ * @return The MD5 hash of the byte array.
  */
 QByteArray get_file_md5(const QString &s) {
 
 	QFile file(s);
-	file.open(QIODevice::ReadOnly);
-	if (file.isOpen()) {
+	if (file.open(QIODevice::ReadOnly)) {
 		if (file.size() != 0) {
 			QCryptographicHash hasher(QCryptographicHash::Md5);
 			hasher.addData(file.readAll());
