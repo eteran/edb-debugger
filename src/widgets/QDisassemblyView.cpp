@@ -452,20 +452,25 @@ int QDisassemblyView::followingInstructions(int current_address, int count) cons
  */
 void QDisassemblyView::wheelEvent(QWheelEvent *e) {
 
-	const int dy           = e->angleDelta().y();
-	const int scroll_count = dy / 120;
+	wheelRemainder_ += e->angleDelta().y();
+	const int scroll_count = wheelRemainder_ / 120;
+	wheelRemainder_ -= scroll_count * 120;
+	e->accept();
+
+	if (scroll_count == 0) {
+		return;
+	}
 
 	// Ctrl+Wheel scrolls by single bytes
 	if (e->modifiers() & Qt::ControlModifier) {
 		int address = verticalScrollBar()->value();
 		verticalScrollBar()->setValue(address - scroll_count);
-		e->accept();
 		return;
 	}
 
 	const int abs_scroll_count = std::abs(scroll_count);
 
-	if (dy > 0) {
+	if (scroll_count > 0) {
 		// scroll up
 		int address = verticalScrollBar()->value();
 		address     = previousInstructions(address, abs_scroll_count);

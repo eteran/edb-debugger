@@ -156,6 +156,7 @@ private:
 	qreal line3_                   = 0.0;
 	qreal line4_                   = 0.0;
 	int selectedInstructionSize_   = 0;
+	int wheelRemainder_            = 0;
 	bool movingLine1_              = false;
 	bool movingLine2_              = false;
 	bool movingLine3_              = false;
